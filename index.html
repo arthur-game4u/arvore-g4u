@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🎄</text></svg>" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#0a1628" />
+    <meta name="description" content="Árvore de Natal interativa — toque nos enfeites e descubra as entregas especiais das lojas." />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;500;600;700&family=Playfair+Display:wght@600;700&display=swap" rel="stylesheet" />
+    <title>Natal Game4U — Árvore das Lojas</title>
+  </head>
+  <body>
+    <div id="app">
+      <div class="scene-ambient" aria-hidden="true">
+        <span class="orb orb-a"></span>
+        <span class="orb orb-b"></span>
+        <span class="orb orb-c"></span>
+      </div>
+      <div class="vignette" aria-hidden="true"></div>
+      <canvas id="snow-canvas" aria-hidden="true"></canvas>
+      <canvas id="tree-canvas" aria-label="Árvore de Natal interativa"></canvas>
+
+      <header class="top-bar">
+        <div class="brand">
+          <span class="brand-icon" aria-hidden="true">✦</span>
+          <div>
+            <p class="brand-kicker">Fim de ano</p>
+            <h1 class="brand-title">Árvore das Lojas</h1>
+          </div>
+        </div>
+      </header>
+
+      <aside id="product-panel" class="product-panel" aria-live="polite" hidden>
+        <button type="button" id="panel-close" class="panel-close" aria-label="Fechar">×</button>
+        <div class="panel-glow" aria-hidden="true"></div>
+        <div class="panel-image-wrap">
+          <img id="panel-image" src="" alt="" />
+          <div class="panel-image-shine" aria-hidden="true"></div>
+        </div>
+        <div class="panel-body">
+          <p class="panel-kicker">Registro da entrega</p>
+          <dl class="panel-meta">
+            <div class="panel-meta__row">
+              <dt>Colaborador</dt>
+              <dd id="panel-collaborator"></dd>
+            </div>
+            <div class="panel-meta__row">
+              <dt>Gestor(a)</dt>
+              <dd id="panel-manager"></dd>
+            </div>
+            <div class="panel-meta__row">
+              <dt>Loja</dt>
+              <dd id="panel-store"></dd>
+            </div>
+            <div class="panel-meta__row">
+              <dt>Data</dt>
+              <dd id="panel-date"></dd>
+            </div>
+            <div class="panel-meta__row panel-meta__row--full">
+              <dt>Motivo</dt>
+              <dd id="panel-reason"></dd>
+            </div>
+          </dl>
+          <p id="panel-story" class="panel-story"></p>
+        </div>
+      </aside>
+
+      <div id="hint" class="hint">
+        <p><strong>Toque</strong> em um enfeite para ver a entrega — toque de novo para fechar</p>
+      </div>
+
+      <div id="welcome" class="welcome">
+        <div class="welcome-card">
+          <div class="welcome-tree" aria-hidden="true">🎄</div>
+          <h2>Bem-vindo ao Natal Game4U</h2>
+          <p>Toque nos enfeites e veja quem recebeu o prêmio em cada loja.</p>
+          <button type="button" id="btn-start" class="btn-primary">Entrar na experiência</button>
+        </div>
+      </div>
+
+    </div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

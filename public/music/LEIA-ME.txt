@@ -1,0 +1,7 @@
+Coloque aqui um arquivo MP3 de musica de Natal com o nome:
+
+  natal-instrumental.mp3
+
+Se o arquivo nao existir, a plataforma usa um fallback melodia suave via navegador.
+
+Direitos autorais: use apenas musicas com licenca para uso comercial/eventos.
