@@ -1,444 +1,616 @@
+import * as THREE from 'three'
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js'
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js'
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js'
+import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js'
 import { stores } from './data/stores.js'
 
 const TAU = Math.PI * 2
+const BLOOM_LAYER = 1
+const BLOOM_SCENE = new THREE.Layers()
+BLOOM_SCENE.set(BLOOM_LAYER)
 
-export function createTree(canvas, { onSelect, onDeselect }) {
-  const ctx = canvas.getContext('2d')
+const HDR_URL =
+  'https://happy358.github.io/Images/HDR/leadenhall_market_1k_s.jpg'
+
+const FOLIAGE_PALETTE = [0x3eba8a, 0x36ad7f, 0x2fa074, 0x289269, 0x22845f]
+
+const TIER_SPECS = [
+  { h: 1.12, rb: 1.72, rt: 0.92, y: 0.42 },
+  { h: 1.02, rb: 1.42, rt: 0.72, y: 1.28 },
+  { h: 0.94, rb: 1.12, rt: 0.52, y: 2.05 },
+  { h: 0.86, rb: 0.84, rt: 0.34, y: 2.72 },
+  { h: 0.72, rb: 0.58, rt: 0.08, y: 3.34 },
+]
+
+const TREE_Y_TOP = 3.78
+const TREE_Y_BOTTOM = 0.92
+const TREE_HALF_WIDTH = 1.98
+const TREE_TOP = 4.55
+const TREE_BOTTOM = 0.02
+
+const COMPOSITE_SHADER = {
+  uniforms: {
+    baseTexture: { value: null },
+    bloomTexture: { value: null },
+  },
+  vertexShader: /* glsl */ `
+    varying vec2 vUv;
+    void main() {
+      vUv = uv;
+      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+    }
+  `,
+  fragmentShader: /* glsl */ `
+    uniform sampler2D baseTexture;
+    uniform sampler2D bloomTexture;
+    varying vec2 vUv;
+    void main() {
+      gl_FragColor = texture2D(baseTexture, vUv) + texture2D(bloomTexture, vUv);
+    }
+  `,
+}
+
+function hexToColor(hex) {
+  return new THREE.Color(hex)
+}
+
+/** Raio externo real: as camadas se sobrepõem, então vale o maior raio naquela altura. */
+function foliageRadiusAtY(y) {
+  let maxR = 0
+  for (const tier of TIER_SPECS) {
+    const y0 = tier.y
+    const y1 = tier.y + tier.h
+    if (y >= y0 && y <= y1) {
+      const u = (y - y0) / tier.h
+      maxR = Math.max(maxR, THREE.MathUtils.lerp(tier.rb, tier.rt, u))
+    }
+  }
+  if (maxR > 0) return maxR
+  if (y < TIER_SPECS[0].y) return TIER_SPECS[0].rb
+  return TIER_SPECS[TIER_SPECS.length - 1].rt
+}
+
+/** ny: 0 topo · 1 base — bola pendurada na casca, com a maior parte para fora. */
+function ornamentOnTree(nx, ny, ballR) {
+  const t = THREE.MathUtils.clamp(ny, 0.08, 0.9)
+  const y = THREE.MathUtils.lerp(TREE_Y_TOP, TREE_Y_BOTTOM, t)
+  const surfaceR = foliageRadiusAtY(y)
+  const r = surfaceR + ballR * 0.38
+  const a = nx * TAU
+  return new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r)
+}
+
+function createLowPolyStar() {
+  const points = []
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 1 ? 0.55 : 1.1
+    const ang = (i / 5) * Math.PI
+    points.push(new THREE.Vector2(Math.cos(ang) * rad, Math.sin(ang) * rad))
+  }
+  const shape = new THREE.Shape(points)
+  const geo = new THREE.ExtrudeGeometry(shape, {
+    depth: 0.12,
+    bevelEnabled: true,
+    bevelThickness: 0.05,
+    bevelSize: 0.04,
+    bevelSegments: 1,
+  })
+  geo.center()
+  const mat = new THREE.MeshStandardMaterial({
+    color: 0xf0c43a,
+    emissive: new THREE.Color(0xc99212),
+    emissiveIntensity: 0.28,
+    metalness: 0.45,
+    roughness: 0.38,
+    flatShading: true,
+  })
+  const star = new THREE.Mesh(geo, mat)
+  star.rotation.z = Math.PI / 10
+  star.position.y = 4.22
+  star.scale.setScalar(0.34)
+  star.castShadow = true
+  star.layers.enable(BLOOM_LAYER)
+  return star
+}
+
+export function createTree(container, { onSelect, onDeselect, onSpin }) {
   let width = 0
   let height = 0
-  let foliage = []
-  let lights = []
-  let bokeh = []
-  let sparkles = []
-  let time = 0
   let hoveredId = null
   let selectedId = null
-  let pointer = { x: -9999, y: -9999, active: false }
+  let pointerNdc = new THREE.Vector2(-2, -2)
+  let pointerActive = false
   let raf = 0
-  let layout = { ornaments: [] }
+  let starMesh = null
+  let garlandLights = []
+  let spinY = 0
+  let dragPointerId = null
+  let dragLastX = 0
+  let dragTravel = 0
+  let suppressTap = false
+  let built = false
+  const SPIN_SENS = 0.007
+  const DRAG_TAP_THRESHOLD = 12
+
+  const darkMaterial = new THREE.MeshBasicMaterial({ color: 'black' })
+  const savedMaterials = {}
+
+  const scene = new THREE.Scene()
+  scene.background = null
+
+  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true })
+  renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2))
+  renderer.outputColorSpace = THREE.SRGBColorSpace
+  renderer.toneMapping = THREE.ACESFilmicToneMapping
+  renderer.toneMappingExposure = 1.05
+  renderer.shadowMap.enabled = true
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap
+  container.appendChild(renderer.domElement)
+
+  const camera = new THREE.PerspectiveCamera(42, 1, 0.1, 80)
+  const lookAt = new THREE.Vector3(0, 2.2, 0)
+
+  let bloomComposer
+  let finalComposer
+  let compositePass
+  let bloomPass
+
+  function initPostprocessing() {
+    const size = new THREE.Vector2(Math.max(width, 1), Math.max(height, 1))
+    const renderScene = new RenderPass(scene, camera)
+    bloomPass = new UnrealBloomPass(size, 0.55, 0.35, 0.55)
+    bloomPass.threshold = 0.42
+    bloomPass.strength = 0.55
+    bloomPass.radius = 0.35
+
+    bloomComposer = new EffectComposer(renderer)
+    bloomComposer.renderToScreen = false
+    bloomComposer.addPass(renderScene)
+    bloomComposer.addPass(bloomPass)
+
+    compositePass = new ShaderPass(
+      new THREE.ShaderMaterial({
+        uniforms: THREE.UniformsUtils.clone(COMPOSITE_SHADER.uniforms),
+        vertexShader: COMPOSITE_SHADER.vertexShader,
+        fragmentShader: COMPOSITE_SHADER.fragmentShader,
+      }),
+      'baseTexture',
+    )
+    compositePass.needsSwap = true
+    const bloomTarget =
+      bloomComposer.readBuffer?.texture ?? bloomComposer.renderTarget2?.texture
+    compositePass.material.uniforms.bloomTexture.value = bloomTarget
+
+    finalComposer = new EffectComposer(renderer)
+    finalComposer.addPass(renderScene)
+    finalComposer.addPass(compositePass)
+  }
+
+  function darkenNonBloomed(obj) {
+    if ((obj.isMesh || obj.isInstancedMesh) && !BLOOM_SCENE.test(obj.layers)) {
+      savedMaterials[obj.uuid] = obj.material
+      obj.material = darkMaterial
+    }
+  }
+
+  function restoreMaterial(obj) {
+    if (!savedMaterials[obj.uuid]) return
+    obj.material = savedMaterials[obj.uuid]
+    delete savedMaterials[obj.uuid]
+  }
+
+  function renderPipeline() {
+    if (!bloomComposer || !finalComposer) {
+      renderer.render(scene, camera)
+      return
+    }
+    scene.traverse(darkenNonBloomed)
+    bloomComposer.render()
+    scene.traverse(restoreMaterial)
+    finalComposer.render()
+  }
+
+  const treeRoot = new THREE.Group()
+  const meshGroup = new THREE.Group()
+  treeRoot.add(meshGroup)
+  scene.add(treeRoot)
+
+  const ground = new THREE.Mesh(
+    new THREE.CircleGeometry(3.4, 48),
+    new THREE.MeshStandardMaterial({
+      color: 0x7fd89a,
+      roughness: 0.88,
+      metalness: 0.02,
+      transparent: true,
+      opacity: 0.38,
+    }),
+  )
+  ground.rotation.x = -Math.PI / 2
+  ground.position.y = 0.005
+  ground.receiveShadow = true
+  scene.add(ground)
+
+  const hemi = new THREE.HemisphereLight(0xe8fff4, 0x1e3d32, 0.78)
+  scene.add(hemi)
+
+  const key = new THREE.DirectionalLight(0xfff6e8, 0.95)
+  key.position.set(4, 9, 6)
+  key.castShadow = true
+  key.shadow.mapSize.set(1024, 1024)
+  key.shadow.camera.near = 1
+  key.shadow.camera.far = 20
+  key.shadow.camera.left = -5
+  key.shadow.camera.right = 5
+  key.shadow.camera.top = 5
+  key.shadow.camera.bottom = -1
+  scene.add(key)
+
+  const fill = new THREE.DirectionalLight(0xa8c4ff, 0.28)
+  fill.position.set(-5, 4, -3)
+  scene.add(fill)
 
   const isMobile = () => width < 900
   const canHover = () => window.matchMedia('(hover: hover) and (pointer: fine)').matches
 
-  function treeMetrics() {
+  function disposeObject(obj) {
+    obj.traverse((o) => {
+      o.geometry?.dispose()
+      if (o.material && o.material !== darkMaterial) {
+        if (Array.isArray(o.material)) o.material.forEach((m) => m.dispose())
+        else o.material.dispose()
+      }
+    })
+  }
+
+  function ballRadius() {
+    return isMobile() ? 0.2 : 0.17
+  }
+
+  function buildLowPolyTree() {
+    const dispose = [...meshGroup.children]
+    for (const child of dispose) {
+      meshGroup.remove(child)
+      disposeObject(child)
+    }
+    garlandLights = []
+
+    const trunk = new THREE.Mesh(
+      new THREE.BoxGeometry(0.42, 0.48, 0.42),
+      new THREE.MeshStandardMaterial({
+        color: 0x6b442c,
+        roughness: 0.85,
+        metalness: 0.02,
+        flatShading: true,
+      }),
+    )
+    trunk.position.y = 0.24
+    trunk.castShadow = true
+    meshGroup.add(trunk)
+
+    TIER_SPECS.forEach((tier, i) => {
+      const geo = new THREE.CylinderGeometry(tier.rt, tier.rb, tier.h, 8, 1)
+      const mat = new THREE.MeshStandardMaterial({
+        color: FOLIAGE_PALETTE[i % FOLIAGE_PALETTE.length],
+        roughness: 0.62,
+        metalness: 0.04,
+        flatShading: true,
+      })
+      const mesh = new THREE.Mesh(geo, mat)
+      mesh.position.y = tier.y + tier.h / 2
+      mesh.castShadow = true
+      mesh.receiveShadow = true
+      meshGroup.add(mesh)
+    })
+
+    const garlandPts = []
+    const steps = 150
+    for (let i = 0; i <= steps; i++) {
+      const t = i / steps
+      const y = THREE.MathUtils.lerp(TREE_Y_TOP - 0.05, TREE_Y_BOTTOM + 0.12, t)
+      const r = foliageRadiusAtY(y) + 0.03
+      const a = t * 4.6 * TAU
+      garlandPts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r))
+    }
+    const curve = new THREE.CatmullRomCurve3(garlandPts)
+    const tube = new THREE.Mesh(
+      new THREE.TubeGeometry(curve, 200, 0.028, 8, false),
+      new THREE.MeshStandardMaterial({
+        color: 0xe8b923,
+        emissive: new THREE.Color(0x8a6a10),
+        emissiveIntensity: 0.18,
+        metalness: 0.55,
+        roughness: 0.38,
+      }),
+    )
+    meshGroup.add(tube)
+
+    const lightColors = [0xff6b9d, 0x7ee8ff, 0xfff176, 0xb388ff, 0xffffff, 0x69f0ae]
+    for (let i = 0; i <= steps; i += 3) {
+      const t = i / steps
+      const p = curve.getPoint(t)
+      const bulb = new THREE.Mesh(
+        new THREE.SphereGeometry(0.045, 10, 10),
+        new THREE.MeshBasicMaterial({
+          color: lightColors[i % lightColors.length],
+        }),
+      )
+      bulb.position.copy(p)
+      bulb.userData.phase = i * 0.4
+      bulb.layers.enable(BLOOM_LAYER)
+      meshGroup.add(bulb)
+      garlandLights.push(bulb)
+    }
+
+    starMesh = createLowPolyStar()
+    meshGroup.add(starMesh)
+  }
+
+  const ornamentMeshes = new Map()
+  const ornamentRoot = new THREE.Group()
+  treeRoot.add(ornamentRoot)
+
+  const selectMarker = new THREE.Group()
+  const selectRing = new THREE.Mesh(
+    new THREE.TorusGeometry(0.32, 0.028, 10, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xfff4c2,
+      transparent: true,
+      opacity: 0.95,
+    }),
+  )
+  const selectHalo = new THREE.Mesh(
+    new THREE.TorusGeometry(0.4, 0.014, 8, 40),
+    new THREE.MeshBasicMaterial({
+      color: 0xffd60a,
+      transparent: true,
+      opacity: 0.55,
+    }),
+  )
+  selectRing.layers.enable(BLOOM_LAYER)
+  selectHalo.layers.enable(BLOOM_LAYER)
+  selectMarker.add(selectRing, selectHalo)
+  selectMarker.visible = false
+  treeRoot.add(selectMarker)
+
+  function buildStoreOrnaments() {
+    while (ornamentRoot.children.length) {
+      const g = ornamentRoot.children[0]
+      ornamentRoot.remove(g)
+      disposeObject(g)
+    }
+    ornamentMeshes.clear()
+
+    const ballR = ballRadius()
+    for (const store of stores) {
+      const color = hexToColor(store.ornament)
+      const anchor = ornamentOnTree(store.nx, store.ny, ballR)
+      const group = new THREE.Group()
+      group.position.copy(anchor)
+
+      const ball = new THREE.Mesh(
+        new THREE.SphereGeometry(ballR, 20, 20),
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color.clone().multiplyScalar(0.18),
+          emissiveIntensity: 0.35,
+          roughness: 0.22,
+          metalness: 0.12,
+        }),
+      )
+      ball.castShadow = true
+      ball.userData.storeId = store.id
+      ball.userData.store = store
+
+      const hanger = new THREE.Mesh(
+        new THREE.CylinderGeometry(0.028, 0.028, 0.06, 10),
+        new THREE.MeshStandardMaterial({
+          color: 0xf5f8ff,
+          roughness: 0.35,
+          metalness: 0.1,
+        }),
+      )
+      hanger.position.y = ballR + 0.03
+
+      group.add(hanger, ball)
+      group.userData.store = store
+      group.userData.ballR = ballR
+      ornamentRoot.add(group)
+      ornamentMeshes.set(store.id, { group, ball })
+    }
+  }
+
+  function layoutCamera() {
     const mobile = isMobile()
     const panelOpen = document.getElementById('app')?.classList.contains('panel-open')
+    const aspect = width / Math.max(height, 1)
+    camera.aspect = aspect
+    camera.fov = mobile ? 46 : 40
+    camera.updateProjectionMatrix()
 
-    if (mobile) {
-      const topMargin = Math.max(52, height * 0.055)
-      const bottomReserve = panelOpen ? height * 0.52 : Math.max(72, height * 0.11)
-      const availH = height - topMargin - bottomReserve
-      const treeH = Math.min(availH * 0.98, width * 1.18)
-      const treeW = treeH * 0.72
-      const cx = width * 0.5
-      const topY = topMargin + Math.max(0, (availH - treeH) * 0.42)
-      const baseY = topY + treeH
-      return { cx, baseY, topY, treeH, treeW, mobile, panelOpen }
-    }
+    treeRoot.position.set(0, 0, 0)
+    treeRoot.scale.setScalar(1)
 
-    const baseY = height * 0.9
-    const treeH = Math.min(height * 0.76, width * 1.05)
-    const treeW = treeH * 0.7
-    const cx = width * 0.42
-    const topY = baseY - treeH
-    return { cx, baseY, topY, treeH, treeW, mobile: false, panelOpen }
+    const topPad = mobile ? 0.14 : 0.12
+    const bottomPad = mobile ? (panelOpen ? 0.54 : 0.12) : 0.1
+    const usable = Math.max(0.26, 1 - topPad - bottomPad)
+
+    const vFov = THREE.MathUtils.degToRad(camera.fov)
+    const halfV = Math.tan(vFov / 2)
+    const halfH = halfV * aspect
+
+    const distForWidth = (TREE_HALF_WIDTH + 0.18) / Math.max(halfH, 0.08)
+    const distForHeight = (TREE_TOP - TREE_BOTTOM) / 2 / (halfV * usable)
+    const dist = Math.max(distForWidth, distForHeight) * (mobile ? 1.06 : 1.12)
+
+    const treeMidY = (TREE_TOP + TREE_BOTTOM) / 2
+    // Card aberto embaixo: mira mais baixo para a árvore subir na tela.
+    const viewShift = (bottomPad - topPad) * (panelOpen && mobile ? 1.5 : 0.35) * (TREE_TOP - TREE_BOTTOM)
+    lookAt.set(0, treeMidY - viewShift, 0)
+    camera.position.set(0, lookAt.y + 0.1, dist)
+    camera.lookAt(lookAt)
   }
 
-  function buildFoliage() {
-    const { cx, topY, treeH, treeW, mobile } = treeMetrics()
-    const density = mobile ? 0.72 : 1
-    foliage = []
-    const layers = mobile ? 13 : 16
-    for (let layer = 0; layer < layers; layer++) {
-      const t = layer / (layers - 1)
-      const y = topY + treeH * (0.1 + t * 0.86)
-      const layerW = treeW * (0.18 + t * 0.82)
-      const count = Math.floor((18 + t * 40) * density)
-      for (let i = 0; i < count; i++) {
-        const u = (i + Math.random() * 0.5) / count
-        const x = cx - layerW / 2 + layerW * u + (Math.random() - 0.5) * 12
-        const yy = y + (Math.random() - 0.5) * 14
-        foliage.push({
-          hx: x,
-          hy: yy,
-          x,
-          y: yy,
-          layer: t,
-          hue: 126 + Math.random() * 32,
-          size: (2 + Math.random() * 3.2) * (mobile ? 1.05 : 1),
-        })
-      }
-    }
-
-    lights = []
-    const lightCount = mobile ? 36 : 48
-    for (let i = 0; i < lightCount; i++) {
-      const palette = ['#ff6b6b', '#ffd93d', '#6bcb77', '#4d96ff', '#ff85a1', '#c77dff']
-      const t = 0.12 + (i / (lightCount - 1)) * 0.78
-      const y = topY + treeH * t
-      const w = treeW * (0.22 + t * 0.68)
-      const side = i % 2 === 0 ? -1 : 1
-      lights.push({
-        x: cx + side * w * (0.32 + Math.random() * 0.42),
-        y: y + (Math.random() - 0.5) * 20,
-        phase: Math.random() * TAU,
-        color: palette[i % palette.length],
-      })
-    }
-
-    const bokehCount = mobile ? 10 : 18
-    bokeh = Array.from({ length: bokehCount }, (_, i) => ({
-      x: Math.random(),
-      y: Math.random() * 0.7,
-      r: (mobile ? 28 : 40) + Math.random() * (mobile ? 50 : 90),
-      hue: [210, 280, 45, 160][i % 4],
-      phase: Math.random() * TAU,
-    }))
-
-    sparkles = Array.from({ length: mobile ? 8 : 12 }, () => ({
-      angle: Math.random() * TAU,
-      dist: 20 + Math.random() * 50,
-      phase: Math.random() * TAU,
-      speed: 0.5 + Math.random(),
-    }))
+  function pointerClientX(e) {
+    return e.clientX ?? e.touches?.[0]?.clientX ?? 0
   }
 
-  function ornamentPositions() {
-    const { cx, topY, treeH, treeW, mobile } = treeMetrics()
-    return stores.map((s) => ({
-      ...s,
-      x: cx - treeW / 2 + s.nx * treeW,
-      y: topY + s.ny * treeH,
-      radius: Math.max(mobile ? 20 : 15, treeW * (mobile ? 0.052 : 0.04)),
-    }))
+  function onSpinDown(e) {
+    if (e.button !== undefined && e.button !== 0) return
+    dragPointerId = e.pointerId ?? 0
+    dragLastX = pointerClientX(e)
+    dragTravel = 0
+    suppressTap = false
+    renderer.domElement.setPointerCapture?.(e.pointerId)
+    container.classList.add('is-dragging')
   }
 
-  function applyRepulsion() {
-    const spring = 0.12
-    if (!canHover() || !pointer.active) {
-      for (const p of foliage) {
-        p.x += (p.hx - p.x) * spring
-        p.y += (p.hy - p.y) * spring
-      }
-      return
-    }
-    const radius = Math.min(width, height) * 0.08
-    const maxForce = 7
-    for (const p of foliage) {
-      const dx = p.x - pointer.x
-      const dy = p.y - pointer.y
-      const dist = Math.hypot(dx, dy) || 1
-      if (dist < radius) {
-        const force = (1 - dist / radius) ** 2 * maxForce
-        p.x += (dx / dist) * force
-        p.y += (dy / dist) * force
-      }
-      p.x += (p.hx - p.x) * spring
-      p.y += (p.hy - p.y) * spring
+  function onSpinMove(e) {
+    if (dragPointerId === null) return
+    if (e.pointerId !== undefined && e.pointerId !== dragPointerId) return
+    const x = pointerClientX(e)
+    const dx = x - dragLastX
+    dragLastX = x
+    if (Math.abs(dx) < 0.01) return
+    dragTravel += Math.abs(dx)
+    spinY += dx * SPIN_SENS
+    treeRoot.rotation.y = spinY
+    if (dragTravel > DRAG_TAP_THRESHOLD) {
+      suppressTap = true
+      onSpin?.()
     }
   }
+
+  function onSpinUp(e) {
+    if (e.pointerId !== undefined && dragPointerId !== null && e.pointerId !== dragPointerId) return
+    dragPointerId = null
+    container.classList.remove('is-dragging')
+    renderer.domElement.releasePointerCapture?.(e.pointerId)
+  }
+
+  const dom = renderer.domElement
+  dom.addEventListener('pointerdown', onSpinDown)
+  dom.addEventListener('pointermove', onSpinMove)
+  dom.addEventListener('pointerup', onSpinUp)
+  dom.addEventListener('pointercancel', onSpinUp)
+
+  let layoutMobile = null
 
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, 2)
-    width = canvas.clientWidth
-    height = canvas.clientHeight
-    canvas.width = Math.floor(width * dpr)
-    canvas.height = Math.floor(height * dpr)
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
-    buildFoliage()
-    layout.ornaments = ornamentPositions()
-  }
+    width = container.clientWidth
+    height = container.clientHeight
+    if (width < 2 || height < 2) return
 
-  function drawBokeh() {
-    for (const b of bokeh) {
-      const x = b.x * width
-      const y = b.y * height
-      const pulse = 0.04 + Math.sin(time * 0.8 + b.phase) * 0.02
-      const r = b.r * (1 + pulse)
-      const g = ctx.createRadialGradient(x, y, 0, x, y, r)
-      g.addColorStop(0, `hsla(${b.hue}, 75%, 60%, 0.08)`)
-      g.addColorStop(1, 'rgba(0,0,0,0)')
-      ctx.fillStyle = g
-      ctx.fillRect(x - r, y - r, r * 2, r * 2)
-    }
-  }
-
-  function drawBackground() {
-    const { cx, baseY, treeH } = treeMetrics()
-    const grd = ctx.createRadialGradient(cx, baseY - treeH * 0.4, 20, cx, baseY - treeH * 0.35, treeH * 1.1)
-    grd.addColorStop(0, 'rgba(46, 196, 140, 0.16)')
-    grd.addColorStop(0.4, 'rgba(20, 60, 100, 0.07)')
-    grd.addColorStop(1, 'rgba(0,0,0,0)')
-    ctx.fillStyle = grd
-    ctx.fillRect(0, 0, width, height)
-  }
-
-  function drawGround() {
-    const { cx, baseY, treeW } = treeMetrics()
-    const moundW = treeW * 1.12
-    const snow = ctx.createRadialGradient(cx, baseY + 8, 10, cx, baseY + 8, moundW * 0.65)
-    snow.addColorStop(0, 'rgba(240, 248, 255, 0.55)')
-    snow.addColorStop(0.5, 'rgba(200, 220, 240, 0.18)')
-    snow.addColorStop(1, 'rgba(200, 220, 240, 0)')
-    ctx.fillStyle = snow
-    ctx.beginPath()
-    ctx.ellipse(cx, baseY + 6, moundW * 0.55, moundW * 0.14, 0, 0, TAU)
-    ctx.fill()
-  }
-
-  function drawTreeSilhouette() {
-    const { cx, topY, treeH, treeW } = treeMetrics()
-    const tiers = 7
-    ctx.save()
-    ctx.shadowColor = 'rgba(34, 197, 94, 0.32)'
-    ctx.shadowBlur = 32
-    for (let i = 0; i < tiers; i++) {
-      const t = i / (tiers - 1)
-      const yMid = topY + treeH * (0.2 + t * 0.72)
-      const tierH = treeH * (0.19 - i * 0.007)
-      const half = treeW * (0.22 + t * 0.38)
-      const tipY = yMid - tierH
-      const botY = yMid + tierH * 0.35
-
-      const grad = ctx.createLinearGradient(cx, tipY, cx, botY)
-      grad.addColorStop(0, '#328f62')
-      grad.addColorStop(0.4, '#1d6b47')
-      grad.addColorStop(1, '#0e3f2a')
-
-      ctx.beginPath()
-      ctx.moveTo(cx, tipY)
-      ctx.lineTo(cx - half, botY)
-      ctx.lineTo(cx + half, botY)
-      ctx.closePath()
-      ctx.fillStyle = grad
-      ctx.globalAlpha = 0.94 - i * 0.035
-      ctx.fill()
-    }
-    ctx.globalAlpha = 1
-    ctx.restore()
-  }
-
-  function drawGarland() {
-    const { cx, topY, treeH, treeW } = treeMetrics()
-    ctx.save()
-    ctx.lineWidth = 2
-    ctx.lineCap = 'round'
-    const points = 64
-    for (let strand = 0; strand < 2; strand++) {
-      ctx.beginPath()
-      const side = strand === 0 ? -1 : 1
-      for (let i = 0; i <= points; i++) {
-        const t = i / points
-        const y = topY + treeH * (0.2 + t * 0.7)
-        const w = treeW * (0.2 + t * 0.55)
-        const x = cx + side * w * 0.42 + Math.sin(t * 14 + time * 1.1 + strand) * (5 + t * 4)
-        if (i === 0) ctx.moveTo(x, y)
-        else ctx.lineTo(x, y)
-      }
-      const garlandGrad = ctx.createLinearGradient(cx, topY, cx, topY + treeH)
-      garlandGrad.addColorStop(0, 'rgba(255, 215, 100, 0.12)')
-      garlandGrad.addColorStop(1, 'rgba(255, 120, 180, 0.3)')
-      ctx.strokeStyle = garlandGrad
-      ctx.stroke()
-    }
-    ctx.restore()
-  }
-
-  function drawTrunk() {
-    const { cx, baseY, treeH } = treeMetrics()
-    const trunkW = treeH * 0.085
-    const trunkH = treeH * 0.11
-    pathRoundRect(cx - trunkW / 2, baseY - trunkH * 0.85, trunkW, trunkH, 5)
-    const trunkGrad = ctx.createLinearGradient(cx - trunkW / 2, 0, cx + trunkW / 2, 0)
-    trunkGrad.addColorStop(0, '#2a1810')
-    trunkGrad.addColorStop(0.5, '#5c3d2e')
-    trunkGrad.addColorStop(1, '#2a1810')
-    ctx.fillStyle = trunkGrad
-    ctx.fill()
-  }
-
-  function drawFoliage() {
     const mobile = isMobile()
-    for (const p of foliage) {
-      const lit = 40 + p.layer * 40
-      const alpha = mobile ? 0.75 : 0.88
-      const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size * 1.7)
-      g.addColorStop(0, `hsla(${p.hue}, 52%, ${lit + 16}%, ${alpha})`)
-      g.addColorStop(1, `hsla(${p.hue}, 42%, ${lit}%, 0)`)
-      ctx.fillStyle = g
-      ctx.beginPath()
-      ctx.arc(p.x, p.y, p.size * (0.88 + p.layer * 0.28), 0, TAU)
-      ctx.fill()
+    const dpr = Math.min(window.devicePixelRatio || 1, mobile ? 1.5 : 2)
+    renderer.setPixelRatio(dpr)
+    renderer.setSize(width, height, false)
+
+    if (!bloomComposer) initPostprocessing()
+    else {
+      bloomComposer.setSize(width, height)
+      finalComposer.setSize(width, height)
+      const bloomTarget =
+        bloomComposer.readBuffer?.texture ?? bloomComposer.renderTarget2?.texture
+      if (bloomTarget) compositePass.material.uniforms.bloomTexture.value = bloomTarget
     }
+
+    if (!built || layoutMobile !== mobile) {
+      layoutMobile = mobile
+      buildLowPolyTree()
+      buildStoreOrnaments()
+      built = true
+    }
+
+    layoutCamera()
   }
 
-  function drawLights() {
-    for (const L of lights) {
-      const blink = 0.5 + Math.sin(time * 2.6 + L.phase) * 0.5
-      ctx.save()
-      ctx.shadowBlur = 12 * blink
-      ctx.shadowColor = L.color
-      ctx.fillStyle = L.color
-      ctx.globalAlpha = 0.45 + blink * 0.55
-      ctx.beginPath()
-      ctx.arc(L.x, L.y, 2.3, 0, TAU)
-      ctx.fill()
-      ctx.restore()
-    }
-    ctx.globalAlpha = 1
+  const raycaster = new THREE.Raycaster()
+
+  function ndcFromClient(clientX, clientY) {
+    const rect = renderer.domElement.getBoundingClientRect()
+    return new THREE.Vector2(
+      ((clientX - rect.left) / Math.max(rect.width, 1)) * 2 - 1,
+      -(((clientY - rect.top) / Math.max(rect.height, 1)) * 2 - 1),
+    )
   }
 
-  function drawStar() {
-    const { cx, topY, treeH } = treeMetrics()
-    const y = topY - treeH * 0.035
-    const pulse = 1 + Math.sin(time * 2.5) * 0.06
-
-    for (const s of sparkles) {
-      const a = s.angle + time * 0.15 * s.speed
-      const d = s.dist * (1 + Math.sin(time * 3 + s.phase) * 0.15)
-      const sx = cx + Math.cos(a) * d
-      const sy = y + Math.sin(a) * d * 0.6
-      const alpha = 0.15 + Math.sin(time * 4 + s.phase) ** 2 * 0.5
-      ctx.fillStyle = `rgba(255, 240, 180, ${alpha})`
-      ctx.beginPath()
-      ctx.arc(sx, sy, 1.5, 0, TAU)
-      ctx.fill()
-    }
-
-    ctx.save()
-    ctx.translate(cx, y)
-    ctx.scale(pulse, pulse)
-    ctx.shadowBlur = 26
-    ctx.shadowColor = '#ffe566'
-    pathStar(0, 0, 5, 18, 8)
-    const starFill = ctx.createRadialGradient(-4, -6, 2, 0, 0, 20)
-    starFill.addColorStop(0, '#fff9e6')
-    starFill.addColorStop(0.35, '#ffd60a')
-    starFill.addColorStop(1, '#f4a100')
-    ctx.fillStyle = starFill
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(255,255,255,0.6)'
-    ctx.lineWidth = 0.8
-    ctx.stroke()
-    ctx.restore()
-  }
-
-  function drawOrnaments() {
-    layout.ornaments = ornamentPositions()
-
-    for (const o of layout.ornaments) {
-      const isSelected = selectedId === o.id
-      const isHovered = !isSelected && hoveredId === o.id
-      const bob = Math.sin(time * 2 + o.nx * 10) * (isSelected ? 0 : 1.5)
-      const scale = isSelected ? 1.2 : isHovered ? 1.08 : 1
-      const r = o.radius * scale
-      const oy = o.y + bob
-
-      if (isHovered || isSelected) {
-        ctx.save()
-        ctx.beginPath()
-        ctx.arc(o.x, oy, r * 2.3, 0, TAU)
-        const glow = ctx.createRadialGradient(o.x, oy, r * 0.15, o.x, oy, r * 2.3)
-        glow.addColorStop(0, o.glow)
-        glow.addColorStop(1, 'rgba(0,0,0,0)')
-        ctx.fillStyle = glow
-        ctx.fill()
-        ctx.restore()
-      }
-
-      ctx.save()
-      ctx.fillStyle = '#8b7355'
-      pathRoundRect(o.x - 4, oy - r * 1.35, 8, 5, 2)
-      ctx.fill()
-      ctx.fillStyle = '#d4af37'
-      pathRoundRect(o.x - 3, oy - r * 1.32, 6, 3, 1)
-      ctx.fill()
-
-      ctx.strokeStyle = 'rgba(255,220,150,0.5)'
-      ctx.lineWidth = 1
-      ctx.beginPath()
-      ctx.moveTo(o.x, oy - r * 1.28)
-      ctx.lineTo(o.x, oy - r * 1.05)
-      ctx.stroke()
-
-      const ball = ctx.createRadialGradient(o.x - r * 0.32, oy - r * 0.38, r * 0.08, o.x, oy, r)
-      ball.addColorStop(0, '#ffffff')
-      ball.addColorStop(0.22, o.ornament)
-      ball.addColorStop(1, shadeColor(o.ornament, -50))
-      ctx.fillStyle = ball
-      ctx.shadowBlur = isSelected ? 22 : 10
-      ctx.shadowColor = o.glow
-      ctx.beginPath()
-      ctx.arc(o.x, oy, r, 0, TAU)
-      ctx.fill()
-
-      ctx.strokeStyle = 'rgba(255,255,255,0.45)'
-      ctx.lineWidth = 1.3
-      ctx.beginPath()
-      ctx.arc(o.x - r * 0.28, oy - r * 0.32, r * 0.2, 0, TAU)
-      ctx.stroke()
-      ctx.restore()
-
-      if (isSelected) {
-        ctx.save()
-        ctx.strokeStyle = 'rgba(255, 230, 150, 0.95)'
-        ctx.lineWidth = 2
-        ctx.setLineDash([5, 4])
-        ctx.lineDashOffset = -time * 22
-        ctx.beginPath()
-        ctx.arc(o.x, oy, r * 1.5, 0, TAU)
-        ctx.stroke()
-        ctx.restore()
-      }
-    }
-  }
-
-  function hitTest(px, py) {
-    let found = null
-    let best = Infinity
-    for (const o of layout.ornaments) {
-      const bob = Math.sin(time * 2 + o.nx * 10) * 1.5
-      const oy = o.y + bob
-      const d = Math.hypot(px - o.x, py - oy)
-      const hitR = o.radius * 1.6
-      if (d < hitR && d < best) {
-        best = d
-        found = o.id
-      }
-    }
-    return found
+  function hitTest(clientX, clientY) {
+    raycaster.setFromCamera(ndcFromClient(clientX, clientY), camera)
+    const balls = [...ornamentMeshes.values()].map((o) => o.ball)
+    const hits = raycaster.intersectObjects(balls, false)
+    return hits.length ? hits[0].object.userData.storeId : null
   }
 
   function tick() {
-    time += 0.016
-    applyRepulsion()
-    ctx.clearRect(0, 0, width, height)
-    drawBokeh()
-    drawBackground()
-    drawGround()
-    drawTreeSilhouette()
-    drawFoliage()
-    drawGarland()
-    drawTrunk()
-    drawLights()
-    drawStar()
-    drawOrnaments()
+    const time = performance.now() * 0.001
+    if (starMesh?.material) {
+      starMesh.material.emissiveIntensity = 0.26 + Math.sin(time * 2.1) * 0.06
+      starMesh.rotation.z = Math.PI / 10 + Math.sin(time * 0.7) * 0.04
+    }
+
+    for (const bulb of garlandLights) {
+      const flicker = 0.75 + Math.sin(time * 4 + bulb.userData.phase) * 0.25
+      bulb.scale.setScalar(0.9 + flicker * 0.2)
+    }
+
+    for (const [id, { group, ball }] of ornamentMeshes) {
+      const store = group.userData.store
+      const ballR = group.userData.ballR
+      const base = ornamentOnTree(store.nx, store.ny, ballR)
+      const selected = id === selectedId
+      const hovered = id === hoveredId
+      const pulse = selected ? 1.16 : hovered ? 1.06 : 1
+      const bob = Math.sin(time * 2.2 + base.x * 2) * 0.018
+      group.position.set(base.x, base.y + bob, base.z)
+      ball.scale.setScalar(pulse)
+      ball.material.emissiveIntensity = selected ? 0.85 : hovered ? 0.48 : 0.32
+    }
+
+    const selectedOrnament = selectedId ? ornamentMeshes.get(selectedId) : null
+    if (selectedOrnament) {
+      const ballR = selectedOrnament.group.userData.ballR
+      const accent = hexToColor(selectedOrnament.group.userData.store.ornament)
+      selectMarker.visible = true
+      selectMarker.position.copy(selectedOrnament.group.position)
+      selectMarker.quaternion.copy(treeRoot.quaternion).invert().multiply(camera.quaternion)
+      const ringScale = (ballR / 0.17) * (1 + Math.sin(time * 3.2) * 0.04)
+      selectRing.scale.setScalar(ringScale)
+      selectHalo.scale.setScalar(ringScale * 1.08)
+      selectRing.material.color.copy(accent).lerp(new THREE.Color(0xffffff), 0.35)
+      selectHalo.material.color.copy(accent)
+    } else {
+      selectMarker.visible = false
+    }
+
+    if (pointerActive && canHover()) {
+      raycaster.setFromCamera(pointerNdc, camera)
+      const hits = raycaster.intersectObjects(
+        [...ornamentMeshes.values()].map((o) => o.ball),
+        false,
+      )
+      hoveredId = hits.length ? hits[0].object.userData.storeId : null
+      container.style.cursor = hoveredId ? 'pointer' : 'grab'
+    }
+
+    renderPipeline()
     raf = requestAnimationFrame(tick)
   }
 
-  function setPointer(x, y, active = true) {
-    pointer = { x, y, active: active && canHover() }
-    if (!active) {
+  function setPointer(clientX, clientY, active = true) {
+    pointerActive = active && canHover()
+    if (!pointerActive) {
       hoveredId = null
-      canvas.style.cursor = 'default'
+      container.style.cursor = 'grab'
       return
     }
-    hoveredId = hitTest(x, y)
-    canvas.style.cursor = hoveredId ? 'pointer' : 'default'
+    pointerNdc = ndcFromClient(clientX, clientY)
+    hoveredId = hitTest(clientX, clientY)
+    container.style.cursor = hoveredId ? 'pointer' : 'grab'
   }
 
-  function selectAt(x, y) {
-    const id = hitTest(x, y)
+  function selectAt(clientX, clientY) {
+    const id = hitTest(clientX, clientY)
     if (!id) return null
     if (selectedId === id) {
       selectedId = null
@@ -447,58 +619,44 @@ export function createTree(canvas, { onSelect, onDeselect }) {
     }
     selectedId = id
     onSelect?.(stores.find((s) => s.id === id))
+    layoutCamera()
     return id
   }
 
-  function pathRoundRect(x, y, w, h, r) {
-    const rr = Math.min(r, w / 2, h / 2)
-    ctx.beginPath()
-    ctx.moveTo(x + rr, y)
-    ctx.arcTo(x + w, y, x + w, y + h, rr)
-    ctx.arcTo(x + w, y + h, x, y + h, rr)
-    ctx.arcTo(x, y + h, x, y, rr)
-    ctx.arcTo(x, y, x + w, y, rr)
-    ctx.closePath()
-  }
-
-  function pathStar(cx, cy, spikes, outer, inner) {
-    let rot = (Math.PI / 2) * 3
-    const step = Math.PI / spikes
-    ctx.beginPath()
-    ctx.moveTo(cx, cy - outer)
-    for (let i = 0; i < spikes; i++) {
-      ctx.lineTo(cx + Math.cos(rot) * outer, cy + Math.sin(rot) * outer)
-      rot += step
-      ctx.lineTo(cx + Math.cos(rot) * inner, cy + Math.sin(rot) * inner)
-      rot += step
-    }
-    ctx.closePath()
-  }
+  new THREE.TextureLoader().load(HDR_URL, (tex) => {
+    tex.mapping = THREE.EquirectangularReflectionMapping
+    scene.environment = tex
+  })
 
   resize()
   window.addEventListener('resize', resize)
   tick()
 
+  function shouldIgnoreTap() {
+    if (!suppressTap) return false
+    suppressTap = false
+    return true
+  }
+
   return {
     setPointer,
     selectAt,
+    shouldIgnoreTap,
     setSelected(id) {
       selectedId = id
     },
     destroy() {
       cancelAnimationFrame(raf)
       window.removeEventListener('resize', resize)
+      dom.removeEventListener('pointerdown', onSpinDown)
+      dom.removeEventListener('pointermove', onSpinMove)
+      dom.removeEventListener('pointerup', onSpinUp)
+      dom.removeEventListener('pointercancel', onSpinUp)
+      disposeObject(treeRoot)
+      disposeObject(ground)
+      renderer.dispose()
+      darkMaterial.dispose()
+      container.removeChild(renderer.domElement)
     },
   }
-}
-
-function shadeColor(hex, amount) {
-  const n = parseInt(hex.slice(1), 16)
-  let r = (n >> 16) + amount
-  let g = ((n >> 8) & 0xff) + amount
-  let b = (n & 0xff) + amount
-  r = Math.max(0, Math.min(255, r))
-  g = Math.max(0, Math.min(255, g))
-  b = Math.max(0, Math.min(255, b))
-  return `rgb(${r},${g},${b})`
 }

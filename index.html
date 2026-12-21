@@ -20,7 +20,7 @@
       </div>
       <div class="vignette" aria-hidden="true"></div>
       <canvas id="snow-canvas" aria-hidden="true"></canvas>
-      <canvas id="tree-canvas" aria-label="Árvore de Natal interativa"></canvas>
+      <div id="tree-canvas" class="tree-stage" aria-label="Árvore de Natal interativa" role="img"></div>
 
       <header class="top-bar">
         <div class="brand">
@@ -67,15 +67,33 @@
         </div>
       </aside>
 
+      <div id="rotate-cue" class="rotate-cue" aria-hidden="true">
+        <div class="rotate-cue__side rotate-cue__side--left">
+          <span class="rotate-cue__arrow">‹</span>
+        </div>
+        <div class="rotate-cue__side rotate-cue__side--right">
+          <span class="rotate-cue__arrow">›</span>
+        </div>
+        <p class="rotate-cue__label">Deslize para girar</p>
+      </div>
+
+      <div id="selection-badge" class="selection-badge" hidden>
+        <span class="selection-badge__dot" aria-hidden="true"></span>
+        <span class="selection-badge__text">
+          <small>Enfeite selecionado</small>
+          <strong id="selection-badge__name"></strong>
+        </span>
+      </div>
+
       <div id="hint" class="hint">
-        <p><strong>Toque</strong> em um enfeite para ver a entrega — toque de novo para fechar</p>
+        <p><strong>Toque</strong> em um enfeite para ver a entrega</p>
       </div>
 
       <div id="welcome" class="welcome">
         <div class="welcome-card">
           <div class="welcome-tree" aria-hidden="true">🎄</div>
           <h2>Bem-vindo ao Natal Game4U</h2>
-          <p>Toque nos enfeites e veja quem recebeu o prêmio em cada loja.</p>
+          <p>Deslize para girar a árvore e toque nos enfeites para ver quem recebeu o prêmio.</p>
           <button type="button" id="btn-start" class="btn-primary">Entrar na experiência</button>
         </div>
       </div>

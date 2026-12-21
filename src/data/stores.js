@@ -1,12 +1,11 @@
 /**
- * Cada enfeite = uma entrega. Ajuste posição (nx, ny), foto e textos.
- * story é montado automaticamente; pode sobrescrever com `story` customizado.
+ * Cada enfeite = uma entrega. nx = ângulo ao redor da árvore (0–1), ny = altura (0 topo · 1 base).
  */
 export const stores = [
   {
     id: 'centro',
-    nx: 0.38,
-    ny: 0.22,
+    nx: 0.02,
+    ny: 0.2,
     name: 'Loja Centro',
     collaborator: 'Ferdinando Silva',
     manager: 'Amanda Rocha',
@@ -18,8 +17,8 @@ export const stores = [
   },
   {
     id: 'shopping',
-    nx: 0.62,
-    ny: 0.28,
+    nx: 0.13,
+    ny: 0.38,
     name: 'Shopping Norte',
     collaborator: 'Juliana Martins',
     manager: 'Carla Nunes',
@@ -31,8 +30,8 @@ export const stores = [
   },
   {
     id: 'ecommerce',
-    nx: 0.28,
-    ny: 0.38,
+    nx: 0.25,
+    ny: 0.55,
     name: 'Loja Online',
     collaborator: 'Rafael Costa',
     manager: 'Patrícia Lima',
@@ -44,8 +43,8 @@ export const stores = [
   },
   {
     id: 'kids',
-    nx: 0.72,
-    ny: 0.42,
+    nx: 0.36,
+    ny: 0.72,
     name: 'Kids & Família',
     collaborator: 'Mariana Souza',
     manager: 'Bruna Oliveira',
@@ -57,8 +56,8 @@ export const stores = [
   },
   {
     id: 'gourmet',
-    nx: 0.45,
-    ny: 0.48,
+    nx: 0.47,
+    ny: 0.28,
     name: 'Gourmet Corner',
     collaborator: 'Eduardo Pires',
     manager: 'Amanda Rocha',
@@ -70,8 +69,8 @@ export const stores = [
   },
   {
     id: 'tech',
-    nx: 0.55,
-    ny: 0.55,
+    nx: 0.58,
+    ny: 0.46,
     name: 'Tech Hub',
     collaborator: 'Lucas Ferreira',
     manager: 'Renata Gomes',
@@ -83,8 +82,8 @@ export const stores = [
   },
   {
     id: 'beauty',
-    nx: 0.32,
-    ny: 0.58,
+    nx: 0.69,
+    ny: 0.64,
     name: 'Beleza & Spa',
     collaborator: 'Camila Dias',
     manager: 'Fernanda Alves',
@@ -96,8 +95,8 @@ export const stores = [
   },
   {
     id: 'outlet',
-    nx: 0.68,
-    ny: 0.62,
+    nx: 0.8,
+    ny: 0.34,
     name: 'Outlet Sul',
     collaborator: 'Henrique Barbosa',
     manager: 'Carla Nunes',
@@ -109,8 +108,8 @@ export const stores = [
   },
   {
     id: 'flagship',
-    nx: 0.5,
-    ny: 0.35,
+    nx: 0.91,
+    ny: 0.52,
     name: 'Flagship Experience',
     collaborator: 'Isabela Mendes',
     manager: 'Patrícia Lima',

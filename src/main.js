@@ -15,6 +15,8 @@ const panelReason = document.getElementById('panel-reason')
 const panelStory = document.getElementById('panel-story')
 const panelClose = document.getElementById('panel-close')
 const hint = document.getElementById('hint')
+const selectionBadge = document.getElementById('selection-badge')
+const selectionBadgeName = document.getElementById('selection-badge__name')
 const welcome = document.getElementById('welcome')
 const btnStart = document.getElementById('btn-start')
 
@@ -23,11 +25,8 @@ let experienceStarted = false
 const snow = createSnow(snowCanvas)
 
 function clientCoords(e) {
-  const rect = treeCanvas.getBoundingClientRect()
   const src = e.changedTouches?.[0] ?? e.touches?.[0] ?? e
-  const x = (src.clientX ?? 0) - rect.left
-  const y = (src.clientY ?? 0) - rect.top
-  return { x, y }
+  return { x: src.clientX ?? 0, y: src.clientY ?? 0 }
 }
 
 const appEl = document.getElementById('app')
@@ -48,11 +47,10 @@ function showPanel(store) {
   panel.hidden = false
   panel.classList.add('is-active')
   appEl.classList.add('panel-open')
-  if (window.matchMedia('(min-width: 900px)').matches) {
-    hint.classList.add('is-hidden')
-  } else {
-    hint.classList.remove('is-hidden')
-  }
+  selectionBadge.hidden = false
+  selectionBadgeName.textContent = store.name || '—'
+  selectionBadge.style.setProperty('--panel-accent', store.ornament)
+  hint.classList.add('is-hidden')
   requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
 }
 
@@ -60,13 +58,16 @@ function hidePanel() {
   panel.hidden = true
   panel.classList.remove('is-active')
   appEl.classList.remove('panel-open')
+  selectionBadge.hidden = true
   tree.setSelected(null)
+  if (experienceStarted) hint.classList.remove('is-hidden')
   requestAnimationFrame(() => window.dispatchEvent(new Event('resize')))
 }
 
 const tree = createTree(treeCanvas, {
   onSelect: showPanel,
   onDeselect: hidePanel,
+  onSpin: () => appEl.classList.add('has-spun'),
 })
 
 function pointerFromEvent(e) {
@@ -81,6 +82,7 @@ let lastTouchTap = 0
 
 function handleTap(e) {
   if (!experienceStarted) return
+  if (tree.shouldIgnoreTap()) return
   const { x, y } = clientCoords(e)
   tree.selectAt(x, y)
 }
