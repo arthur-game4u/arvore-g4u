@@ -13,20 +13,23 @@ BLOOM_SCENE.set(BLOOM_LAYER)
 const HDR_URL =
   'https://happy358.github.io/Images/HDR/leadenhall_market_1k_s.jpg'
 
-const FOLIAGE_PALETTE = [0x3eba8a, 0x36ad7f, 0x2fa074, 0x289269, 0x22845f]
+const FOLIAGE_PALETTE = [0x1f8a4c, 0x187a44, 0x249656, 0x1c834c, 0x2aa05c, 0x167240]
+const TIER_TIPS = 8
+const TIER_JAG = 0.24
 
 const TIER_SPECS = [
-  { h: 1.12, rb: 1.72, rt: 0.92, y: 0.42 },
-  { h: 1.02, rb: 1.42, rt: 0.72, y: 1.28 },
-  { h: 0.94, rb: 1.12, rt: 0.52, y: 2.05 },
-  { h: 0.86, rb: 0.84, rt: 0.34, y: 2.72 },
-  { h: 0.72, rb: 0.58, rt: 0.08, y: 3.34 },
+  { y: 0.46, h: 1.12, rb: 2.02, rt: 1.2, droop: 0.16, rot: 0 },
+  { y: 1.2, h: 1.0, rb: 1.66, rt: 0.96, droop: 0.14, rot: 0.39 },
+  { y: 1.88, h: 0.9, rb: 1.32, rt: 0.74, droop: 0.12, rot: 0.12 },
+  { y: 2.5, h: 0.8, rb: 1.02, rt: 0.52, droop: 0.1, rot: 0.48 },
+  { y: 3.06, h: 0.7, rb: 0.74, rt: 0.32, droop: 0.08, rot: 0.22 },
+  { y: 3.56, h: 0.62, rb: 0.48, rt: 0.06, droop: 0.05, rot: 0.55 },
 ]
 
-const TREE_Y_TOP = 3.78
-const TREE_Y_BOTTOM = 0.92
-const TREE_HALF_WIDTH = 1.98
-const TREE_TOP = 4.55
+const TREE_Y_TOP = 3.92
+const TREE_Y_BOTTOM = 0.82
+const TREE_HALF_WIDTH = 2.28
+const TREE_TOP = 5.05
 const TREE_BOTTOM = 0.02
 
 const COMPOSITE_SHADER = {
@@ -55,30 +58,100 @@ function hexToColor(hex) {
   return new THREE.Color(hex)
 }
 
-/** Raio externo real: as camadas se sobrepõem, então vale o maior raio naquela altura. */
-function foliageRadiusAtY(y) {
+function tierRadiusAt(tier, y) {
+  const u = THREE.MathUtils.clamp((y - tier.y) / tier.h, 0, 1)
+  return THREE.MathUtils.lerp(tier.rb, tier.rt, u)
+}
+
+function wrapAngle(angle) {
+  return ((angle % TAU) + TAU) % TAU
+}
+
+/** Raio da copa irregular: ponta do galho no ângulo 0 local, reentrância no meio. */
+function pineRadius(circumR, angle, tips = TIER_TIPS, jag = TIER_JAG) {
+  const step = TAU / tips
+  const phase = wrapAngle(angle) / step
+  const tri = 1 - Math.abs((phase % 1) * 2 - 1)
+  return circumR * (1 - jag * tri)
+}
+
+function snapToBranchTip(angle, rot) {
+  const step = TAU / TIER_TIPS
+  const local = wrapAngle(angle - rot)
+  const tipIndex = Math.round(local / step) % TIER_TIPS
+  return wrapAngle(rot + tipIndex * step)
+}
+
+function tierForNy(ny) {
+  const fromTop = THREE.MathUtils.clamp(ny, 0, 0.999)
+  const indexFromTop = Math.min(TIER_SPECS.length - 1, Math.floor(fromTop * TIER_SPECS.length))
+  return TIER_SPECS[TIER_SPECS.length - 1 - indexFromTop]
+}
+
+function foliageSurfaceR(y, angle) {
   let maxR = 0
   for (const tier of TIER_SPECS) {
-    const y0 = tier.y
+    const y0 = tier.y - tier.droop
     const y1 = tier.y + tier.h
     if (y >= y0 && y <= y1) {
-      const u = (y - y0) / tier.h
-      maxR = Math.max(maxR, THREE.MathUtils.lerp(tier.rb, tier.rt, u))
+      maxR = Math.max(maxR, pineRadius(tierRadiusAt(tier, y), angle - tier.rot))
     }
   }
   if (maxR > 0) return maxR
-  if (y < TIER_SPECS[0].y) return TIER_SPECS[0].rb
-  return TIER_SPECS[TIER_SPECS.length - 1].rt
+  if (y < TIER_SPECS[0].y) return pineRadius(TIER_SPECS[0].rb, angle - TIER_SPECS[0].rot)
+  const top = TIER_SPECS[TIER_SPECS.length - 1]
+  return pineRadius(top.rt, angle - top.rot)
 }
 
-/** ny: 0 topo · 1 base — bola pendurada na casca, com a maior parte para fora. */
-function ornamentOnTree(nx, ny, ballR) {
-  const t = THREE.MathUtils.clamp(ny, 0.08, 0.9)
-  const y = THREE.MathUtils.lerp(TREE_Y_TOP, TREE_Y_BOTTOM, t)
-  const surfaceR = foliageRadiusAtY(y)
-  const r = surfaceR + ballR * 0.38
-  const a = nx * TAU
-  return new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r)
+function createPineGeometry(radiusTop, radiusBottom, height, tips, jag, droop) {
+  const segs = tips * 2
+  const positions = [0, height / 2, 0]
+  const indices = []
+
+  for (let i = 0; i < segs; i++) {
+    const angle = (i / segs) * TAU
+    const tip = i % 2 === 0
+    const k = tip ? 1 : 1 - jag
+    positions.push(Math.sin(angle) * radiusTop * k, height / 2, Math.cos(angle) * radiusTop * k)
+  }
+
+  const botStart = 1 + segs
+  for (let i = 0; i < segs; i++) {
+    const angle = (i / segs) * TAU
+    const tip = i % 2 === 0
+    const k = tip ? 1 : 1 - jag
+    const y = -height / 2 - (tip ? droop : droop * 0.18)
+    positions.push(Math.sin(angle) * radiusBottom * k, y, Math.cos(angle) * radiusBottom * k)
+  }
+
+  const botCenter = botStart + segs
+  positions.push(0, -height / 2, 0)
+
+  for (let i = 0; i < segs; i++) {
+    const a = 1 + i
+    const b = 1 + ((i + 1) % segs)
+    indices.push(0, b, a)
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const t0 = 1 + i
+    const t1 = 1 + ((i + 1) % segs)
+    const b0 = botStart + i
+    const b1 = botStart + ((i + 1) % segs)
+    indices.push(t0, b0, t1, t1, b0, b1)
+  }
+
+  for (let i = 0; i < segs; i++) {
+    const a = botStart + i
+    const b = botStart + ((i + 1) % segs)
+    indices.push(botCenter, a, b)
+  }
+
+  const geo = new THREE.BufferGeometry()
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3))
+  geo.setIndex(indices)
+  geo.computeVertexNormals()
+  return geo
 }
 
 function createLowPolyStar() {
@@ -107,7 +180,7 @@ function createLowPolyStar() {
   })
   const star = new THREE.Mesh(geo, mat)
   star.rotation.z = Math.PI / 10
-  star.position.y = 4.22
+  star.position.y = 4.46
   star.scale.setScalar(0.34)
   star.castShadow = true
   star.layers.enable(BLOOM_LAYER)
@@ -160,9 +233,9 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
     const size = new THREE.Vector2(Math.max(width, 1), Math.max(height, 1))
     const renderScene = new RenderPass(scene, camera)
     bloomPass = new UnrealBloomPass(size, 0.55, 0.35, 0.55)
-    bloomPass.threshold = 0.42
-    bloomPass.strength = 0.55
-    bloomPass.radius = 0.35
+    bloomPass.threshold = 0.48
+    bloomPass.strength = 0.42
+    bloomPass.radius = 0.32
 
     bloomComposer = new EffectComposer(renderer)
     bloomComposer.renderToScreen = false
@@ -213,6 +286,8 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
 
   const treeRoot = new THREE.Group()
   const meshGroup = new THREE.Group()
+  const foliageMeshes = []
+  const raycaster = new THREE.Raycaster()
   treeRoot.add(meshGroup)
   scene.add(treeRoot)
 
@@ -231,10 +306,10 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
   ground.receiveShadow = true
   scene.add(ground)
 
-  const hemi = new THREE.HemisphereLight(0xe8fff4, 0x1e3d32, 0.78)
+  const hemi = new THREE.HemisphereLight(0xf2fff6, 0x1a3a2c, 0.92)
   scene.add(hemi)
 
-  const key = new THREE.DirectionalLight(0xfff6e8, 0.95)
+  const key = new THREE.DirectionalLight(0xfff6e8, 1.12)
   key.position.set(4, 9, 6)
   key.castShadow = true
   key.shadow.mapSize.set(1024, 1024)
@@ -267,6 +342,65 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
     return isMobile() ? 0.2 : 0.17
   }
 
+  function outerTierAt(y) {
+    let best = TIER_SPECS[0]
+    let bestR = -1
+    for (const tier of TIER_SPECS) {
+      if (y >= tier.y - tier.droop && y <= tier.y + tier.h * 0.72) {
+        const radius = tierRadiusAt(tier, Math.max(y, tier.y))
+        if (radius > bestR) {
+          bestR = radius
+          best = tier
+        }
+      }
+    }
+    return best
+  }
+
+  function foliageHitFromOutside(axis, yGuess) {
+    const origin = axis.clone().multiplyScalar(6).setY(yGuess)
+    raycaster.set(origin, axis.clone().negate())
+    const hits = raycaster.intersectObjects(foliageMeshes, false)
+    return hits.length ? hits[0] : null
+  }
+
+  /** Raio horizontal da face externa no ângulo (maior entre amostras próximas em Y). */
+  function measuredShellRadius(angle, yGuess) {
+    treeRoot.updateMatrixWorld(true)
+    const axis = new THREE.Vector3(Math.sin(angle), 0, Math.cos(angle))
+    let shellR = -1
+
+    for (const delta of [0, -0.04, 0.04]) {
+      const hit = foliageHitFromOutside(axis, yGuess + delta)
+      if (!hit) continue
+      const p = treeRoot.worldToLocal(hit.point.clone())
+      shellR = Math.max(shellR, Math.hypot(p.x, p.z))
+    }
+    return shellR > 0 ? shellR : null
+  }
+
+  function nestOrnament(nx, ny, ballR, angle) {
+    const t = THREE.MathUtils.clamp((ny - 0.16) / 0.62, 0, 1)
+    const yWanted = THREE.MathUtils.lerp(3.52, 0.82, t)
+    const tier = outerTierAt(yWanted)
+    const y = THREE.MathUtils.clamp(yWanted, tier.y + 0.06, tier.y + tier.h * 0.3)
+    const localAngle = wrapAngle(angle - tier.rot)
+
+    const envelopeR = pineRadius(tierRadiusAt(tier, y), localAngle)
+    const hitR = measuredShellRadius(angle, y)
+    let shellR = envelopeR
+    if (hitR != null && hitR >= envelopeR * 0.86 && hitR <= envelopeR * 1.06) {
+      shellR = (envelopeR + hitR) * 0.5
+    }
+
+    const centerR = Math.max(envelopeR * 0.58, shellR - ballR * 0.58 + 0.02)
+    return {
+      position: new THREE.Vector3(Math.sin(angle) * centerR, y, Math.cos(angle) * centerR),
+      angle,
+      hookY: ballR * 0.78,
+    }
+  }
+
   function buildLowPolyTree() {
     const dispose = [...meshGroup.children]
     for (const child of dispose) {
@@ -274,43 +408,82 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
       disposeObject(child)
     }
     garlandLights = []
+    foliageMeshes.length = 0
 
     const trunk = new THREE.Mesh(
-      new THREE.BoxGeometry(0.42, 0.48, 0.42),
+      new THREE.CylinderGeometry(0.15, 0.26, 0.62, 7),
       new THREE.MeshStandardMaterial({
-        color: 0x6b442c,
-        roughness: 0.85,
+        color: 0x6b4226,
+        roughness: 0.9,
         metalness: 0.02,
         flatShading: true,
       }),
     )
-    trunk.position.y = 0.24
+    trunk.position.y = 0.31
     trunk.castShadow = true
     meshGroup.add(trunk)
 
+    const stand = new THREE.Mesh(
+      new THREE.CylinderGeometry(0.42, 0.5, 0.1, 8),
+      new THREE.MeshStandardMaterial({
+        color: 0x8a5a32,
+        roughness: 0.78,
+        metalness: 0.04,
+        flatShading: true,
+      }),
+    )
+    stand.position.y = 0.05
+    stand.castShadow = true
+    stand.receiveShadow = true
+    meshGroup.add(stand)
+
     TIER_SPECS.forEach((tier, i) => {
-      const geo = new THREE.CylinderGeometry(tier.rt, tier.rb, tier.h, 8, 1)
+      const geo = createPineGeometry(tier.rt, tier.rb, tier.h, TIER_TIPS, TIER_JAG, tier.droop)
       const mat = new THREE.MeshStandardMaterial({
         color: FOLIAGE_PALETTE[i % FOLIAGE_PALETTE.length],
-        roughness: 0.62,
-        metalness: 0.04,
+        roughness: 0.68,
+        metalness: 0.02,
         flatShading: true,
       })
       const mesh = new THREE.Mesh(geo, mat)
       mesh.position.y = tier.y + tier.h / 2
+      mesh.rotation.y = tier.rot
       mesh.castShadow = true
       mesh.receiveShadow = true
       meshGroup.add(mesh)
+      foliageMeshes.push(mesh)
+
+      const snowH = Math.min(0.13, tier.h * 0.16)
+      const snow = new THREE.Mesh(
+        createPineGeometry(
+          Math.max(0.04, tier.rt * 0.8),
+          tierRadiusAt(tier, tier.y + tier.h - snowH) * 0.9,
+          snowH,
+          TIER_TIPS,
+          TIER_JAG * 0.4,
+          0.004,
+        ),
+        new THREE.MeshStandardMaterial({
+          color: 0xf7fbff,
+          roughness: 0.94,
+          metalness: 0,
+          flatShading: true,
+        }),
+      )
+      snow.position.y = tier.y + tier.h - snowH / 2 + 0.01
+      snow.rotation.y = tier.rot
+      snow.castShadow = true
+      meshGroup.add(snow)
     })
 
     const garlandPts = []
-    const steps = 150
+    const steps = 200
     for (let i = 0; i <= steps; i++) {
       const t = i / steps
-      const y = THREE.MathUtils.lerp(TREE_Y_TOP - 0.05, TREE_Y_BOTTOM + 0.12, t)
-      const r = foliageRadiusAtY(y) + 0.03
-      const a = t * 4.6 * TAU
-      garlandPts.push(new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r))
+      const y = THREE.MathUtils.lerp(TREE_Y_TOP - 0.1, TREE_Y_BOTTOM + 0.06, t)
+      const a = t * 5.4 * TAU
+      const r = Math.max(0.12, foliageSurfaceR(y, a) - 0.02)
+      garlandPts.push(new THREE.Vector3(Math.sin(a) * r, y, Math.cos(a) * r))
     }
     const curve = new THREE.CatmullRomCurve3(garlandPts)
     const tube = new THREE.Mesh(
@@ -330,7 +503,7 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
       const t = i / steps
       const p = curve.getPoint(t)
       const bulb = new THREE.Mesh(
-        new THREE.SphereGeometry(0.045, 10, 10),
+        new THREE.SphereGeometry(0.038, 10, 10),
         new THREE.MeshBasicMaterial({
           color: lightColors[i % lightColors.length],
         }),
@@ -382,39 +555,60 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
     ornamentMeshes.clear()
 
     const ballR = ballRadius()
+    const hookMat = new THREE.MeshStandardMaterial({
+      color: 0xf4f7ff,
+      roughness: 0.32,
+      metalness: 0.18,
+    })
+    const usedTips = new Set()
+    const claimTip = (tier, rawAngle) => {
+      const step = TAU / TIER_TIPS
+      let angle = snapToBranchTip(rawAngle, tier.rot)
+      for (let i = 0; i < TIER_TIPS; i++) {
+        const key = `${tier.y}:${angle.toFixed(3)}`
+        if (!usedTips.has(key)) {
+          usedTips.add(key)
+          return angle
+        }
+        angle = wrapAngle(angle + step)
+      }
+      return angle
+    }
+
     for (const store of stores) {
       const color = hexToColor(store.ornament)
-      const anchor = ornamentOnTree(store.nx, store.ny, ballR)
+      const t = THREE.MathUtils.clamp((store.ny - 0.16) / 0.62, 0, 1)
+      const yWanted = THREE.MathUtils.lerp(3.52, 0.82, t)
+      const tier = outerTierAt(yWanted)
+      const angle = claimTip(tier, store.nx * TAU)
+      const nest = nestOrnament(store.nx, store.ny, ballR, angle)
       const group = new THREE.Group()
-      group.position.copy(anchor)
+      group.position.copy(nest.position)
+
+      const hook = new THREE.Mesh(new THREE.TorusGeometry(0.028, 0.008, 8, 14, Math.PI), hookMat)
+      hook.position.y = nest.hookY ?? ballR * 0.92
+      hook.rotation.x = Math.PI / 2
+      hook.rotation.z = nest.angle
 
       const ball = new THREE.Mesh(
-        new THREE.SphereGeometry(ballR, 20, 20),
+        new THREE.SphereGeometry(ballR, 22, 22),
         new THREE.MeshStandardMaterial({
           color,
-          emissive: color.clone().multiplyScalar(0.18),
-          emissiveIntensity: 0.35,
-          roughness: 0.22,
-          metalness: 0.12,
+          emissive: color.clone().multiplyScalar(0.16),
+          emissiveIntensity: 0.32,
+          roughness: 0.2,
+          metalness: 0.14,
         }),
       )
       ball.castShadow = true
       ball.userData.storeId = store.id
       ball.userData.store = store
 
-      const hanger = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.028, 0.028, 0.06, 10),
-        new THREE.MeshStandardMaterial({
-          color: 0xf5f8ff,
-          roughness: 0.35,
-          metalness: 0.1,
-        }),
-      )
-      hanger.position.y = ballR + 0.03
-
-      group.add(hanger, ball)
+      group.add(hook, ball)
       group.userData.store = store
       group.userData.ballR = ballR
+      group.userData.ballRest = new THREE.Vector3(0, 0, 0)
+      group.userData.nest = nest
       ornamentRoot.add(group)
       ornamentMeshes.set(store.id, { group, ball })
     }
@@ -441,7 +635,7 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
 
     const distForWidth = (TREE_HALF_WIDTH + 0.18) / Math.max(halfH, 0.08)
     const distForHeight = (TREE_TOP - TREE_BOTTOM) / 2 / (halfV * usable)
-    const dist = Math.max(distForWidth, distForHeight) * (mobile ? 1.06 : 1.12)
+    const dist = Math.max(distForWidth, distForHeight) * (mobile ? 1.12 : 1.18)
 
     const treeMidY = (TREE_TOP + TREE_BOTTOM) / 2
     // Card aberto embaixo: mira mais baixo para a árvore subir na tela.
@@ -525,8 +719,6 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
     layoutCamera()
   }
 
-  const raycaster = new THREE.Raycaster()
-
   function ndcFromClient(clientX, clientY) {
     const rect = renderer.domElement.getBoundingClientRect()
     return new THREE.Vector2(
@@ -555,14 +747,12 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
     }
 
     for (const [id, { group, ball }] of ornamentMeshes) {
-      const store = group.userData.store
-      const ballR = group.userData.ballR
-      const base = ornamentOnTree(store.nx, store.ny, ballR)
       const selected = id === selectedId
       const hovered = id === hoveredId
       const pulse = selected ? 1.16 : hovered ? 1.06 : 1
-      const bob = Math.sin(time * 2.2 + base.x * 2) * 0.018
-      group.position.set(base.x, base.y + bob, base.z)
+      const rest = group.userData.ballRest
+      const sway = Math.sin(time * 1.8 + group.position.x * 3) * 0.008
+      ball.position.set(sway, rest.y, 0)
       ball.scale.setScalar(pulse)
       ball.material.emissiveIntensity = selected ? 0.85 : hovered ? 0.48 : 0.32
     }
@@ -572,7 +762,7 @@ export function createTree(container, { onSelect, onDeselect, onSpin }) {
       const ballR = selectedOrnament.group.userData.ballR
       const accent = hexToColor(selectedOrnament.group.userData.store.ornament)
       selectMarker.visible = true
-      selectMarker.position.copy(selectedOrnament.group.position)
+      selectMarker.position.copy(selectedOrnament.group.position).add(selectedOrnament.ball.position)
       selectMarker.quaternion.copy(treeRoot.quaternion).invert().multiply(camera.quaternion)
       const ringScale = (ballR / 0.17) * (1 + Math.sin(time * 3.2) * 0.04)
       selectRing.scale.setScalar(ringScale)
